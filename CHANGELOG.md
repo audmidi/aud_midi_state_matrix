@@ -5,6 +5,11 @@
 ### Changed
 
 - Upgrade the SDK, the dependencies and the DNA
+- Mute channels of the MIDI note matrix
+
+MidiNoteMatrix.setMuted and isMuted per channel
+Muting sends Note Offs for the held notes, unmuting Note Ons
+A muted channel counts its notes and sends none
 
 ## 1.0.0 - 2026-11-14
 

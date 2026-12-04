@@ -594,5 +594,155 @@ void main() {
         expect(sent, isEmpty);
       });
     });
+
+    // .........................................................................
+    group('isMuted(channel), setMuted(channel: channel, value: value)', () {
+      const other = MidiNoteOn(channel: 3, note: 40, velocity: 70);
+
+      test('no channel is muted at first', () {
+        for (var channel = 0; channel < MidiNoteMatrix.channels; channel++) {
+          expect(matrix.isMuted(channel), isFalse);
+        }
+      });
+
+      test('asserts the channel range', () {
+        expect(() => matrix.isMuted(16), throwsA(isA<AssertionError>()));
+        expect(
+          () => matrix.setMuted(channel: -1, value: true),
+          throwsA(isA<AssertionError>()),
+        );
+      });
+
+      test('muting sends a Note Off for every held note of the channel', () {
+        matrix.midiIn(const [on50, other]);
+        sent.clear();
+
+        matrix.setMuted(channel: 9, value: true);
+
+        expect(matrix.isMuted(9), isTrue);
+        expect(matrix.isMuted(3), isFalse);
+        expect(sent, [
+          [off],
+        ]);
+        // The note is still counted
+        expect(matrix.isActive(channel: 9, note: 67), isTrue);
+        expect(matrix.activeNotes, contains(active));
+      });
+
+      test('unmuting sends a Note On with the last velocity', () {
+        matrix.midiIn(const [on50, on60, other]);
+        matrix.setMuted(channel: 9, value: true);
+        sent.clear();
+
+        matrix.setMuted(channel: 9, value: false);
+
+        expect(matrix.isMuted(9), isFalse);
+        expect(sent, [
+          [on60],
+        ]);
+      });
+
+      test('setting the same value again sends nothing', () {
+        matrix.midiIn(const [on50]);
+        sent.clear();
+
+        matrix.setMuted(channel: 9, value: false);
+        expect(sent, isEmpty);
+
+        matrix.setMuted(channel: 9, value: true);
+        sent.clear();
+        matrix.setMuted(channel: 9, value: true);
+        expect(sent, isEmpty);
+      });
+
+      test('muting a channel without held notes sends nothing', () {
+        matrix.setMuted(channel: 9, value: true);
+        matrix.setMuted(channel: 9, value: false);
+        expect(sent, isEmpty);
+      });
+
+      test('a muted channel counts its notes but sends none', () {
+        matrix.setMuted(channel: 9, value: true);
+
+        matrix.midiIn(const [on50]);
+        expect(sent, isEmpty);
+        expect(matrix.count(channel: 9, note: 67), 1);
+
+        // A repeated Note On is counted and not retriggered
+        matrix.midiIn(const [on60]);
+        expect(sent, isEmpty);
+        expect(matrix.velocities(channel: 9, note: 67), equals([50, 60]));
+
+        // Note Offs of a held note are counted and not sent
+        matrix.midiIn(const [off, off]);
+        expect(sent, isEmpty);
+        expect(matrix.isActive(channel: 9, note: 67), isFalse);
+        expect(matrix.activeNotes, isEmpty);
+
+        // Nothing is held anymore, so unmuting sends nothing
+        matrix.setMuted(channel: 9, value: false);
+        expect(sent, isEmpty);
+      });
+
+      test('notes played while muted sound when the channel is unmuted', () {
+        matrix.setMuted(channel: 9, value: true);
+        matrix.midiIn(const [on50]);
+
+        matrix.setMuted(channel: 9, value: false);
+
+        expect(sent, [
+          [on50],
+        ]);
+      });
+
+      test('other channels and other messages pass a muted channel', () {
+        const change = MidiControlChange(channel: 9, controller: 7, value: 3);
+        matrix.setMuted(channel: 9, value: true);
+
+        matrix.midiIn(const [on50, other, change]);
+
+        expect(sent, [
+          [other, change],
+        ]);
+      });
+
+      test('a Note Off of a note that is not held is forwarded', () {
+        matrix.setMuted(channel: 9, value: true);
+        matrix.midiIn(const [off]);
+        expect(sent, [
+          [off],
+        ]);
+      });
+
+      test('releasing notes of a muted channel sends no Note Off', () {
+        const allNotesOff = MidiControlChange(
+          channel: 9,
+          controller: MidiControllers.allNotesOff,
+          value: 0,
+        );
+        matrix.midiIn(const [on50]);
+        matrix.setMuted(channel: 9, value: true);
+        sent.clear();
+
+        matrix.release(channel: 9, note: 67);
+        expect(sent, isEmpty);
+        expect(matrix.isActive(channel: 9, note: 67), isFalse);
+
+        matrix.midiIn(const [on50]);
+        matrix.releaseChannel(9);
+        expect(sent, isEmpty);
+
+        matrix.midiIn(const [on50]);
+        matrix.releaseAll();
+        expect(sent, isEmpty);
+
+        // A channel mode message frees the cells and passes through
+        matrix.midiIn(const [on50, allNotesOff]);
+        expect(sent, [
+          [allNotesOff],
+        ]);
+        expect(matrix.activeNotes, isEmpty);
+      });
+    });
   });
 }
