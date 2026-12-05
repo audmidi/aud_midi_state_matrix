@@ -113,6 +113,9 @@ out: [MidiControlChange(channel: 9, controller: 1, value: 100)]
   (anfangs 5, bei Bedarf verdoppelt, höchstens 10), `midiIn` und `midiOut`,
   `retriggerRepeatedNoteOns` pro Kanal, `activeNotes` als Liste von
   `MidiKey`, `release`, `releaseChannel`, `releaseAll`, `reset`
+- `setMuted` schaltet einen Kanal stumm: seine gehaltenen Noten bekommen
+  ihre Note Offs, neue Noten werden gezählt, aber nicht gesendet, und beim
+  Aufheben bekommt jede noch gehaltene Note ein Note On
 - All Sound Off, All Notes Off und die Mode-Nachrichten, die es
   einschließen (CC 120, 123 bis 127), lassen die gehaltenen Noten ihres
   Kanals los

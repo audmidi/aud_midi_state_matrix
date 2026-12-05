@@ -10,6 +10,7 @@
 
 - Upgrade the SDK, the dependencies and the DNA
 - Mute channels of the MIDI note matrix
+- Describe muting in the German README
 
 ## 1.0.0 - 2026-11-14
 
