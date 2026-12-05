@@ -41,6 +41,20 @@ import 'package:aud_midi_standard/aud_midi_standard.dart';
 /// - every other message passes through unchanged and in order, so the
 ///   matrix can sit in a chain in front of an output.
 ///
+/// A channel can be muted with [setMuted]. The matrix goes on counting
+/// the notes of a muted channel, so it always knows what is held, but
+/// sends none of them on:
+///
+/// - muting a channel sends a Note Off for every note held on it;
+/// - while a channel is muted, its Note Ons and the Note Offs of held
+///   notes are counted and not sent;
+/// - unmuting a channel sends a Note On for every note still held on it,
+///   with the velocity of the Note On that arrived last;
+/// - releasing a note of a muted channel frees its cell and sends
+///   nothing, because its Note Off left when the channel was muted;
+/// - messages other than Note On and Note Off pass through a muted
+///   channel as before.
+///
 /// [release], [releaseChannel] and [releaseAll] let the app end notes
 /// whose Note Off will never arrive, e.g. when a port disappears or the
 /// app loses focus.
@@ -65,7 +79,8 @@ final class MidiNoteMatrix {
         growable: false,
       ),
       _counts = Uint32List(channels * notes),
-      _retrigger = List.filled(channels, true);
+      _retrigger = List.filled(channels, true),
+      _muted = List.filled(channels, false);
 
   // ...........................................................................
   /// Processes [messages] in order and hands the messages that result to
@@ -153,6 +168,45 @@ final class MidiNoteMatrix {
   }
 
   // ...........................................................................
+  /// Whether [channel] is muted: its notes are counted but not sent.
+  ///
+  /// The default is false for every channel.
+  bool isMuted(int channel) {
+    assert(channel >= 0 && channel < channels);
+    return _muted[channel];
+  }
+
+  /// Mutes or unmutes [channel].
+  ///
+  /// Muting sends a Note Off for every note held on the channel, in the
+  /// order the notes became active. Unmuting sends a Note On for every
+  /// note still held, with the velocity of the Note On that arrived last.
+  /// Setting the value a channel already has sends nothing.
+  void setMuted({required int channel, required bool value}) {
+    assert(channel >= 0 && channel < channels);
+    if (_muted[channel] == value) return;
+    _muted[channel] = value;
+
+    final out = <MidiMessage>[];
+    for (final key in _activeNotes) {
+      if (key.channel != channel) continue;
+      if (value) {
+        out.add(MidiNoteOff(channel: channel, note: key.note));
+      } else {
+        final cell = _cell(channel, key.note);
+        out.add(
+          MidiNoteOn(
+            channel: channel,
+            note: key.note,
+            velocity: _slots[cell][_counts[cell] - 1],
+          ),
+        );
+      }
+    }
+    _send(out);
+  }
+
+  // ...........................................................................
   /// Whether at least one Note On holds [note] on [channel].
   bool isActive({required int channel, required int note}) =>
       _counts[_cell(channel, note)] > 0;
@@ -205,6 +259,7 @@ final class MidiNoteMatrix {
   final List<Uint8List> _slots;
   final Uint32List _counts;
   final List<bool> _retrigger;
+  final List<bool> _muted;
   final List<MidiKey> _activeNotes = [];
 
   int _cell(int channel, int note) {
@@ -217,10 +272,11 @@ final class MidiNoteMatrix {
     final cell = _cell(message.channel, message.note);
     final count = _counts[cell];
     _write(cell, count, message.velocity);
+    final muted = _muted[message.channel];
     if (count == 0) {
       _activeNotes.add(MidiKey(channel: message.channel, note: message.note));
-      out.add(message);
-    } else if (_retrigger[message.channel]) {
+      if (!muted) out.add(message);
+    } else if (!muted && _retrigger[message.channel]) {
       out.add(MidiNoteOff(channel: message.channel, note: message.note));
       out.add(message);
     }
@@ -259,7 +315,7 @@ final class MidiNoteMatrix {
     _counts[cell] = count - 1;
     if (count == 1) {
       _removeActive(channel, note);
-      out.add(message);
+      if (!_muted[channel]) out.add(message);
     }
   }
 
@@ -279,7 +335,7 @@ final class MidiNoteMatrix {
     final channel = cell ~/ notes;
     final note = cell % notes;
     _removeActive(channel, note);
-    out.add(MidiNoteOff(channel: channel, note: note));
+    if (!_muted[channel]) out.add(MidiNoteOff(channel: channel, note: note));
   }
 
   void _removeActive(int channel, int note) => _activeNotes.removeWhere(

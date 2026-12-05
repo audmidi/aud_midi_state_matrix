@@ -111,6 +111,9 @@ out: [MidiControlChange(channel: 9, controller: 1, value: 100)]
   (initially 5, doubled when full, at most 10), `midiIn` and `midiOut`,
   `retriggerRepeatedNoteOns` per channel, `activeNotes` as a list of
   `MidiKey`, `release`, `releaseChannel`, `releaseAll`, `reset`
+- `setMuted` mutes a channel: its held notes get their Note Offs, new
+  notes are counted but not sent, and unmuting sends a Note On for
+  every note still held
 - All Sound Off, All Notes Off and the mode messages that imply it
   (CC 120, 123 to 127) release the held notes of their channel
 - `MidiControllerMatrix`: 16 channels × 128 controllers, the last value

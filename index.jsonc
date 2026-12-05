@@ -9,11 +9,11 @@
   "name": "aud_midi_state_matrix",
 
   // 1-2 sentence summary about this repo.
-  "summary": "Matrices of the state a MIDI stream leaves behind: MidiNoteMatrix counts the Note Ons that hold every note per channel in velocity slots and releases the note towards midiOut with the last Note Off, retrigger per channel; MidiControllerMatrix keeps the last value of every controller per channel.",
+  "summary": "Matrices of the state a MIDI stream leaves behind: MidiNoteMatrix counts the Note Ons that hold every note per channel in velocity slots and releases the note towards midiOut with the last Note Off, retrigger and mute per channel; MidiControllerMatrix keeps the last value of every controller per channel.",
 
   // 1-3 bullet points: the problem space.
   "domain": [
-    "Sounding notes: 16 x 128 cells of velocity slots (at most 10 per cell), active list, retrigger per channel, midiIn/midiOut chain, release hooks and channel mode release (CC 120, 123-127)",
+    "Sounding notes: 16 x 128 cells of velocity slots (at most 10 per cell), active list, retrigger per channel, midiIn/midiOut chain, release hooks and channel mode release (CC 120, 123-127), mute per channel (setMuted: Note Offs for the held notes, Note Ons on unmute, notes counted while muted)",
     "Controller values: 16 x 128 last values, pass-through chain, no channel mode or 14-bit semantics"
   ],
 
@@ -23,6 +23,8 @@
     "uses": {
       "aud_midi_standard": "MidiMessage, MidiNoteOn, MidiNoteOff, MidiControlChange, MidiKey, MidiMessageCallback"
     },
-    "usedBy": {}
+    "usedBy": {
+      "aud_app": "MidiNoteMatrix.setMuted of the matrix of the play surface"
+    }
   }
 }
