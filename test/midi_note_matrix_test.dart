@@ -4,6 +4,8 @@
 // Use of this source code is governed by terms that can be
 // found in the LICENSE file in the root of this package.
 
+import 'dart:math';
+
 import 'package:aud_midi_standard/aud_midi_standard.dart';
 import 'package:aud_midi_state_matrix/aud_midi_state_matrix.dart';
 import 'package:test/test.dart';
@@ -742,6 +744,263 @@ void main() {
           [allNotesOff],
         ]);
         expect(matrix.activeNotes, isEmpty);
+      });
+    });
+
+    // .........................................................................
+    group('midiInTimed(messages)', () {
+      late List<List<MidiTimedMessage>> timed;
+
+      setUp(() {
+        timed = [];
+        matrix.midiOutTimed = timed.add;
+      });
+
+      MidiTimedMessage at(int ms, MidiMessage message) =>
+          (message: message, time: MidiTime(ms * 1000));
+      MidiTime ms(int value) => MidiTime(value * 1000);
+
+      test('hands the messages with their times to midiOutTimed only', () {
+        const bend = MidiPitchBend(channel: 9, value: 100);
+        matrix.midiInTimed([at(0, on50), at(5, bend), at(10, offRelease)]);
+        expect(
+          timed,
+          equals([
+            [at(0, on50), at(5, bend), at(10, offRelease)],
+          ]),
+        );
+        expect(sent, isEmpty);
+      });
+
+      test('works without midiOutTimed', () {
+        matrix.midiOutTimed = null;
+        matrix.midiInTimed([at(0, on50)]);
+        expect(matrix.count(channel: 9, note: 67), 1);
+        expect(sent, isEmpty);
+      });
+
+      test('does not call midiOutTimed when no message results', () {
+        matrix.midiInTimed([at(0, on50), at(1, on60)]);
+        timed.clear();
+        matrix.midiInTimed([at(2, off)]);
+        matrix.midiInTimed([]);
+        expect(timed, isEmpty);
+      });
+
+      test('gives the Note Off of a retrigger the time of its Note On', () {
+        matrix.midiInTimed([at(0, on50), at(7, on60)]);
+        expect(timed.single, equals([at(0, on50), at(7, off), at(7, on60)]));
+      });
+
+      test('gives what midiIn gives for messages in the order of time', () {
+        final random = Random(1);
+        for (final retrigger in [true, false]) {
+          final plain = <MidiMessage>[];
+          final withTime = <MidiTimedMessage>[];
+          final a = MidiNoteMatrix(midiOut: plain.addAll)
+            ..setRetriggerRepeatedNoteOns(channel: 9, value: retrigger);
+          final b = MidiNoteMatrix(midiOutTimed: withTime.addAll)
+            ..setRetriggerRepeatedNoteOns(channel: 9, value: retrigger);
+          for (var i = 0; i < 2000; i++) {
+            final message = switch (random.nextInt(20)) {
+              0 => const MidiControlChange(
+                channel: 9,
+                controller: MidiControllers.allNotesOff,
+                value: 0,
+              ),
+              < 11 => MidiNoteOn(
+                channel: 9,
+                note: 60 + random.nextInt(3),
+                velocity: random.nextInt(128),
+              ),
+              _ => MidiNoteOff(channel: 9, note: 60 + random.nextInt(3)),
+            };
+            a.midiIn([message]);
+            b.midiInTimed([at(i ~/ 2, message)]);
+          }
+          expect(plain, isNotEmpty);
+          expect([for (final entry in withTime) entry.message], equals(plain));
+        }
+      });
+
+      test('sends the Note Off held back after an earlier last one', () {
+        // One source holds the note until 50, the other sent its step from
+        // 100 to 150 ahead.
+        matrix.midiInTimed([at(0, on50), at(100, on60), at(150, offRelease)]);
+        timed.clear();
+        matrix.midiInTimed([at(50, off)]);
+        expect(timed.single, equals([at(50, off), at(150, offRelease)]));
+        expect(matrix.isActive(channel: 9, note: 67), isFalse);
+      });
+
+      test('sends the latest of several Note Offs held back', () {
+        matrix.midiInTimed([
+          at(0, on50),
+          at(100, on60),
+          at(120, on60),
+          at(150, offRelease),
+          at(110, off),
+        ]);
+        timed.clear();
+        matrix.midiInTimed([at(50, off)]);
+        expect(timed.single, equals([at(50, off), at(150, offRelease)]));
+      });
+
+      test('ends a Note On sent ahead at its time without a later one', () {
+        // The Note Off held back lies before the Note On sent last.
+        matrix.midiInTimed([at(0, on50), at(100, on60), at(80, offRelease)]);
+        timed.clear();
+        matrix.midiInTimed([at(50, off)]);
+        expect(timed.single, equals([at(50, off), at(100, off)]));
+
+        // No Note Off is held back.
+        timed.clear();
+        matrix.midiInTimed([at(200, on50), at(150, off)]);
+        expect(
+          timed.single,
+          equals([at(200, on50), at(150, off), at(200, off)]),
+        );
+      });
+
+      test('sends one Note Off when no Note On lies after it', () {
+        matrix.midiInTimed([at(0, on50), at(100, on60), at(150, off)]);
+        timed.clear();
+        matrix.midiInTimed([at(100, off)]);
+        expect(timed.single, equals([at(100, off)]));
+      });
+
+      test('sends one Note Off when the later Note On was dropped', () {
+        matrix.setRetriggerRepeatedNoteOns(channel: 9, value: false);
+        matrix.midiInTimed([at(0, on50), at(100, on60), at(150, off)]);
+        timed.clear();
+        matrix.midiInTimed([at(50, off)]);
+        expect(timed.single, equals([at(50, off)]));
+      });
+
+      test('forgets the times once the note has ended', () {
+        matrix.midiInTimed([
+          at(0, on50),
+          at(100, on60),
+          at(150, off),
+          at(50, off),
+        ]);
+        timed.clear();
+        matrix.midiInTimed([at(60, on50), at(70, off)]);
+        expect(timed.single, equals([at(60, on50), at(70, off)]));
+      });
+
+      test('reset() forgets the times', () {
+        matrix.midiInTimed([at(100, on50)]);
+        matrix.reset();
+        timed.clear();
+        matrix.midiInTimed([at(0, on50), at(50, off)]);
+        expect(timed.single, equals([at(0, on50), at(50, off)]));
+      });
+
+      test('channel mode messages end a Note On sent ahead', () {
+        const allOff = MidiControlChange(
+          channel: 9,
+          controller: MidiControllers.allNotesOff,
+          value: 0,
+        );
+        matrix.midiInTimed([at(0, on50), at(100, on60), at(150, off)]);
+        timed.clear();
+        matrix.midiInTimed([at(50, allOff)]);
+        expect(
+          timed.single,
+          equals([at(50, off), at(100, off), at(50, allOff)]),
+        );
+      });
+
+      test('releases with a time end a Note On sent ahead', () {
+        final releases = <void Function()>[
+          () => matrix.release(channel: 9, note: 67, time: ms(50)),
+          () => matrix.releaseChannel(9, time: ms(50)),
+          () => matrix.releaseAll(time: ms(50)),
+        ];
+        for (final release in releases) {
+          matrix.midiInTimed([at(0, on50), at(100, on60), at(150, off)]);
+          timed.clear();
+          release();
+          expect(timed.single, equals([at(50, off), at(100, off)]));
+          expect(matrix.activeNotes, isEmpty);
+        }
+        expect(sent, isEmpty);
+      });
+
+      test('a release without a time goes to midiOut', () {
+        matrix.midiInTimed([at(100, on50)]);
+        timed.clear();
+        matrix.releaseAll();
+        expect(
+          sent,
+          equals([
+            [off],
+          ]),
+        );
+        expect(timed, isEmpty);
+      });
+
+      test('muting with a time ends a Note On sent ahead', () {
+        matrix.midiInTimed([at(0, on50), at(100, on60)]);
+        timed.clear();
+        matrix.setMuted(channel: 9, value: true, time: ms(50));
+        expect(timed.single, equals([at(50, off), at(100, off)]));
+
+        // Unmuting sends the Note On at its time and remembers it.
+        timed.clear();
+        matrix.setMuted(channel: 9, value: false, time: ms(200));
+        expect(timed.single, equals([at(200, on60)]));
+        timed.clear();
+        matrix.midiInTimed([at(160, off), at(150, off)]);
+        expect(timed.single, equals([at(150, off), at(200, off)]));
+      });
+
+      test('a muted channel sends nothing and forgets the times', () {
+        matrix.setMuted(channel: 9, value: true, time: ms(0));
+        matrix.midiInTimed([
+          at(0, on50),
+          at(100, on60),
+          at(150, off),
+          at(50, off),
+          at(60, on50),
+        ]);
+        matrix.release(channel: 9, note: 67, time: ms(70));
+        expect(timed, isEmpty);
+        expect(matrix.activeNotes, isEmpty);
+      });
+
+      test('leaves no note sounding, however sources send ahead', () {
+        for (var seed = 0; seed < 500; seed++) {
+          final random = Random(seed);
+          final out = <MidiTimedMessage>[];
+          final merged = MidiNoteMatrix(midiOutTimed: out.addAll)
+            ..setRetriggerRepeatedNoteOns(channel: 9, value: seed.isEven);
+
+          // Every source sends its own notes in the order of time; between
+          // the sources the times are mixed.
+          final sources = List.generate(3, (_) {
+            var time = random.nextInt(100);
+            return [
+              for (var i = 0; i < 5; i++) ...[
+                at(time += random.nextInt(50), on50),
+                at(time += random.nextInt(50), off),
+              ],
+            ];
+          });
+          while (sources.any((source) => source.isNotEmpty)) {
+            final source = sources[random.nextInt(3)];
+            if (source.isNotEmpty) merged.midiInTimed([source.removeAt(0)]);
+          }
+
+          // The output plays what it got by time, equal times as sent.
+          expect(merged.activeNotes, isEmpty);
+          MidiTimedMessage? last;
+          for (final entry in out) {
+            if (last == null || !entry.time.isBefore(last.time)) last = entry;
+          }
+          expect(last!.message, isA<MidiNoteOff>(), reason: 'seed $seed');
+        }
       });
     });
   });
