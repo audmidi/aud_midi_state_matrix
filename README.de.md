@@ -25,6 +25,8 @@ in zwei Matrizen:
   Eingänge sie erst mit dem letzten NoteOff loslassen
 - Ein wiederholtes NoteOn neu anschlagen oder den klingenden Ton in Ruhe
   lassen, pro Kanal
+- Keine Note hängen lassen, wenn Nachrichten vor ihrer Zeit gesendet werden
+  und durcheinander ankommen
 - Die Liste der aktiven Noten bereithalten, ohne die Matrix zu durchsuchen
 - Den letzten Wert jedes Controllers pro Kanal merken
 - Reines Dart ohne I/O; einzige Abhängigkeit ist `aud_midi_standard`
@@ -116,6 +118,9 @@ out: [MidiControlChange(channel: 9, controller: 1, value: 100)]
 - `setMuted` schaltet einen Kanal stumm: seine gehaltenen Noten bekommen
   ihre Note Offs, neue Noten werden gezählt, aber nicht gesendet, und beim
   Aufheben bekommt jede noch gehaltene Note ein Note On
+- `midiInTimed` und `midiOutTimed` nehmen und senden jede Nachricht mit
+  ihrer `MidiTime`; auch `release`, `releaseChannel`, `releaseAll` und
+  `setMuted` nehmen eine `time`
 - All Sound Off, All Notes Off und die Mode-Nachrichten, die es
   einschließen (CC 120, 123 bis 127), lassen die gehaltenen Noten ihres
   Kanals los
@@ -154,6 +159,33 @@ jede gehaltene Note ihres Kanals ein NoteOff, bevor sie durchlaufen;
 wenn ein Port verschwindet oder die App den Fokus verliert. Die
 `MidiControllerMatrix` merkt sich jeden Control Change und reicht alle
 Nachrichten weiter, so dass beide Matrizen verkettet werden können.
+
+Nachrichten, die vor ihrer Zeit gesendet werden, etwa die Schritte einer
+Sequenz, kommen über `midiInTimed` herein. Die Matrix zählt in der
+Reihenfolge des Eintreffens, das letzte NoteOff kann also vor einem NoteOn
+liegen, das schon gesendet ist:
+
+```dart
+final timed = MidiNoteMatrix(midiOutTimed: print);
+timed.midiInTimed([
+  (message: on50, time: const MidiTime(0)), // ein Finger hält die Note
+  (message: on60, time: const MidiTime(100000)), // ein Schritt im Voraus
+  (message: off, time: const MidiTime(150000)), // zurückgehalten
+]);
+timed.midiInTimed([
+  (message: off, time: const MidiTime(50000)), // der Finger lässt los
+]); // Ausgang: das NoteOff bei 50000 und das zurückgehaltene bei 150000
+```
+
+Das zurückgehaltene NoteOff folgt nach; liegt es vor jenem NoteOn, tritt
+ein NoteOff zur Zeit des NoteOn an seine Stelle. Loslassen auf Zuruf,
+Stummschalten und die Channel-Mode-Nachrichten beenden ein solches NoteOn
+immer zu seiner eigenen Zeit. So bleibt keine Note hängen; innerhalb des
+Vorlaufs kann eine Note weiter zu früh enden oder einmal zu oft beginnen.
+Nachrichten, die in der Reihenfolge ihrer Zeiten ankommen, ergeben, was
+`midiIn` ergibt. Eine Matrix wird über einen der beiden Eingänge
+gespeist: Was ohne Zeit hereinkommt, weiß nichts von den Zeiten früher
+gesendeter NoteOns.
 
 ## Status
 
