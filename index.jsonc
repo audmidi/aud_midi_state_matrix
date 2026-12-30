@@ -24,8 +24,6 @@
     "uses": {
       "aud_midi_standard": "MidiMessage, MidiNoteOn, MidiNoteOff, MidiControlChange, MidiKey, MidiMessageCallback, MidiTime, MidiTimedMessage"
     },
-    "usedBy": {
-      "aud_app": "MidiNoteMatrix.setMuted of the matrix of the play surface"
-    }
+    "usedBy": {}
   }
 }
