@@ -24,6 +24,8 @@ hanging forever. This package holds that state in two matrices:
   with the last Note Off
 - Retrigger a repeated Note On, or leave the sounding note alone, per
   channel
+- Leave no note hanging when messages are sent ahead of their time and
+  arrive out of order
 - Keep the list of active notes ready without scanning the matrix
 - Remember the last value of every controller per channel
 - Pure Dart without I/O; the only dependency is `aud_midi_standard`
@@ -114,6 +116,9 @@ out: [MidiControlChange(channel: 9, controller: 1, value: 100)]
 - `setMuted` mutes a channel: its held notes get their Note Offs, new
   notes are counted but not sent, and unmuting sends a Note On for
   every note still held
+- `midiInTimed` and `midiOutTimed` take and send every message with its
+  `MidiTime`; `release`, `releaseChannel`, `releaseAll` and `setMuted`
+  take a `time`, too
 - All Sound Off, All Notes Off and the mode messages that imply it
   (CC 120, 123 to 127) release the held notes of their channel
 - `MidiControllerMatrix`: 16 channels × 128 controllers, the last value
@@ -149,6 +154,31 @@ their channel before they pass through; `release`, `releaseChannel` and
 `releaseAll` do the same on request, e.g. when a port disappears or the
 app loses focus. `MidiControllerMatrix` records every Control Change and
 passes all messages through, so both matrices chain.
+
+Messages that are sent ahead of their time, e.g. the steps of a sequence,
+enter through `midiInTimed`. The matrix counts in the order of arrival, so
+the last Note Off can lie before a Note On that is sent already:
+
+```dart
+final timed = MidiNoteMatrix(midiOutTimed: print);
+timed.midiInTimed([
+  (message: on50, time: const MidiTime(0)), // a finger holds the note
+  (message: on60, time: const MidiTime(100000)), // a step sent ahead
+  (message: off, time: const MidiTime(150000)), // held back
+]);
+timed.midiInTimed([
+  (message: off, time: const MidiTime(50000)), // the finger lets go
+]); // out: the Note Off at 50000 and the one held back at 150000
+```
+
+The Note Off held back follows; when it lies before that Note On, a Note
+Off at the time of the Note On takes its place. A release, muting and the
+channel mode messages always end such a Note On at its own time. So no
+note is left sounding; within the time messages are sent ahead, a note can
+still end too early or begin once too often. Messages that arrive in the
+order of their times give what `midiIn` gives. Feed a matrix through one
+of the two entries: what enters without a time knows nothing of the times
+of Note Ons sent before.
 
 ## Status
 

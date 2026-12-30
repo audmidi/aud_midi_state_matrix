@@ -11,6 +11,12 @@ import 'dart:typed_data';
 import 'package:aud_midi_standard/aud_midi_standard.dart';
 
 // #############################################################################
+/// Receives messages together with the time of each one.
+typedef MidiTimedMessageCallback = void Function(
+  List<MidiTimedMessage> messages,
+);
+
+// #############################################################################
 /// The notes that sound right now, per channel and note, with the velocity
 /// of every Note On that holds them.
 ///
@@ -55,6 +61,31 @@ import 'package:aud_midi_standard/aud_midi_standard.dart';
 /// - messages other than Note On and Note Off pass through a muted
 ///   channel as before.
 ///
+/// Messages that carry the time at which they take effect enter through
+/// [midiInTimed] and leave through [midiOutTimed], each with its time.
+/// The matrix counts them in the order they arrive, by the rules above,
+/// so messages that arrive in the order of their times give the messages
+/// [midiIn] gives. Messages may also arrive ahead of their time, e.g. the
+/// steps of a sequence that are sent before they sound, and then a Note
+/// Off can arrive that lies before a Note On already sent. The matrix
+/// leaves no such Note On without a Note Off:
+///
+/// - a cell remembers the latest time of the Note Ons it sent, and of the
+///   Note Offs it held back the one with the latest time;
+/// - when the last Note Off of a cell lies before a Note On already sent,
+///   a second Note Off follows it: the one held back, when it does not
+///   lie before that Note On, and else a Note Off at the time of that
+///   Note On;
+/// - a release, muting and a channel mode message that ends the notes
+///   send the second Note Off always at the time of that Note On, so the
+///   note falls silent as early as it can;
+/// - within the time messages are sent ahead, a note can still end before
+///   its last holder lets go or begin once more than it should.
+///
+/// A matrix is fed through one of the two entries. Both count into the
+/// same cells; what enters without a time knows nothing of the times of
+/// Note Ons sent before and ends a note with its one Note Off.
+///
 /// [release], [releaseChannel] and [releaseAll] let the app end notes
 /// whose Note Off will never arrive, e.g. when a port disappears or the
 /// app loses focus.
@@ -66,21 +97,27 @@ final class MidiNoteMatrix {
   ///
   /// - [midiOut] receives the messages the matrix sends on; may be set
   ///   later.
+  /// - [midiOutTimed] receives the messages that entered with a time; may
+  ///   be set later.
   /// - [initialSlots] the number of velocity slots every cell starts
   ///   with, at least 1.
   /// - [maxSlots] the number of Note Ons a cell counts at most, at least
   ///   [initialSlots].
-  MidiNoteMatrix({this.midiOut, this.initialSlots = 5, this.maxSlots = 10})
-    : assert(initialSlots >= 1),
-      assert(maxSlots >= initialSlots),
-      _slots = List.generate(
-        channels * notes,
-        (_) => Uint8List(initialSlots),
-        growable: false,
-      ),
-      _counts = Uint32List(channels * notes),
-      _retrigger = List.filled(channels, true),
-      _muted = List.filled(channels, false);
+  MidiNoteMatrix({
+    this.midiOut,
+    this.midiOutTimed,
+    this.initialSlots = 5,
+    this.maxSlots = 10,
+  }) : assert(initialSlots >= 1),
+       assert(maxSlots >= initialSlots),
+       _slots = List.generate(
+         channels * notes,
+         (_) => Uint8List(initialSlots),
+         growable: false,
+       ),
+       _counts = Uint32List(channels * notes),
+       _retrigger = List.filled(channels, true),
+       _muted = List.filled(channels, false);
 
   // ...........................................................................
   /// Processes [messages] in order and hands the messages that result to
@@ -91,50 +128,61 @@ final class MidiNoteMatrix {
   /// other message passes through unchanged. [midiOut] is not called when
   /// no message results.
   void midiIn(List<MidiMessage> messages) {
-    final out = <MidiMessage>[];
+    final out = <MidiTimedMessage>[];
     for (final message in messages) {
-      switch (message) {
-        case final MidiNoteOn noteOn when noteOn.isNoteOff:
-          _noteOff(noteOn, noteOn.channel, noteOn.note, out);
-        case final MidiNoteOn noteOn:
-          _noteOn(noteOn, out);
-        case final MidiNoteOff noteOff:
-          _noteOff(noteOff, noteOff.channel, noteOff.note, out);
-        case final MidiControlChange change when _endsNotes(change):
-          _releaseChannel(change.channel, out);
-          out.add(change);
-        default:
-          out.add(message);
-      }
+      _process(message, null, out);
     }
-    _send(out);
+    _send(out, timed: false);
+  }
+
+  // ...........................................................................
+  /// Processes [messages] in the order of the list, each at its time, and
+  /// hands the messages that result to [midiOutTimed] in one call.
+  ///
+  /// The rules are those of [midiIn]. A message that passes keeps its
+  /// time; the Note Off of a retriggered note gets the time of its Note
+  /// On, the Note Offs a channel mode message causes get its time. When
+  /// the last Note Off of a note lies before a Note On already sent, a
+  /// second Note Off with a later time follows it, so that no note is
+  /// left sounding. [midiOutTimed] is not called when no message results.
+  void midiInTimed(List<MidiTimedMessage> messages) {
+    final out = <MidiTimedMessage>[];
+    for (final (:message, :time) in messages) {
+      _process(message, time, out);
+    }
+    _send(out, timed: true);
   }
 
   // ...........................................................................
   /// Sends a Note Off for [note] on [channel] when the note is held and
   /// frees its cell; sends nothing otherwise.
-  void release({required int channel, required int note}) {
-    final out = <MidiMessage>[];
-    _release(_cell(channel, note), out);
-    _send(out);
+  ///
+  /// With [time] the Note Off goes to [midiOutTimed] at that time, and a
+  /// second one follows when a Note On was sent with a later time;
+  /// without it the Note Off goes to [midiOut].
+  void release({required int channel, required int note, MidiTime? time}) {
+    final out = <MidiTimedMessage>[];
+    _release(_cell(channel, note), time, out);
+    _send(out, timed: time != null);
   }
 
   /// Sends a Note Off for every held note of [channel] and frees its
-  /// cells.
-  void releaseChannel(int channel) {
+  /// cells; [time] as in [release].
+  void releaseChannel(int channel, {MidiTime? time}) {
     assert(channel >= 0 && channel < channels);
-    final out = <MidiMessage>[];
-    _releaseChannel(channel, out);
-    _send(out);
+    final out = <MidiTimedMessage>[];
+    _releaseChannel(channel, time, out);
+    _send(out, timed: time != null);
   }
 
-  /// Sends a Note Off for every held note and empties the matrix.
-  void releaseAll() {
-    final out = <MidiMessage>[];
+  /// Sends a Note Off for every held note and empties the matrix; [time]
+  /// as in [release].
+  void releaseAll({MidiTime? time}) {
+    final out = <MidiTimedMessage>[];
     for (final key in List.of(_activeNotes)) {
-      _release(_cell(key.channel, key.note), out);
+      _release(_cell(key.channel, key.note), time, out);
     }
-    _send(out);
+    _send(out, timed: time != null);
   }
 
   /// Empties the matrix without sending anything.
@@ -145,6 +193,8 @@ final class MidiNoteMatrix {
       _counts[cell] = 0;
     }
     _activeNotes.clear();
+    _sentOnTimes.clear();
+    _heldBackOffs.clear();
   }
 
   // ...........................................................................
@@ -182,28 +232,35 @@ final class MidiNoteMatrix {
   /// order the notes became active. Unmuting sends a Note On for every
   /// note still held, with the velocity of the Note On that arrived last.
   /// Setting the value a channel already has sends nothing.
-  void setMuted({required int channel, required bool value}) {
+  ///
+  /// With [time] the messages go to [midiOutTimed] at that time, and
+  /// muting sends a second Note Off for a note whose Note On was sent
+  /// with a later time; without it they go to [midiOut].
+  void setMuted({required int channel, required bool value, MidiTime? time}) {
     assert(channel >= 0 && channel < channels);
     if (_muted[channel] == value) return;
     _muted[channel] = value;
 
-    final out = <MidiMessage>[];
+    final out = <MidiTimedMessage>[];
     for (final key in _activeNotes) {
       if (key.channel != channel) continue;
+      final cell = _cell(channel, key.note);
       if (value) {
-        out.add(MidiNoteOff(channel: channel, note: key.note));
+        _end(cell, MidiNoteOff(channel: channel, note: key.note), time, out);
       } else {
-        final cell = _cell(channel, key.note);
-        out.add(
+        _sendOn(
+          cell,
           MidiNoteOn(
             channel: channel,
             note: key.note,
             velocity: _slots[cell][_counts[cell] - 1],
           ),
+          time,
+          out,
         );
       }
     }
-    _send(out);
+    _send(out, timed: time != null);
   }
 
   // ...........................................................................
@@ -241,6 +298,10 @@ final class MidiNoteMatrix {
   /// Receives the messages the matrix sends on; null drops them.
   MidiMessageCallback? midiOut;
 
+  /// Receives the messages that entered with a time, each with its time;
+  /// null drops them.
+  MidiTimedMessageCallback? midiOutTimed;
+
   /// The number of velocity slots every cell starts with.
   final int initialSlots;
 
@@ -262,24 +323,70 @@ final class MidiNoteMatrix {
   final List<bool> _muted;
   final List<MidiKey> _activeNotes = [];
 
+  /// Per cell the latest time of the Note Ons sent on while it is held.
+  final Map<int, MidiTime> _sentOnTimes = {};
+
+  /// Per cell the Note Off with the latest time among those held back.
+  final Map<int, MidiTimedMessage> _heldBackOffs = {};
+
   int _cell(int channel, int note) {
     assert(channel >= 0 && channel < channels);
     assert(note >= 0 && note < notes);
     return channel * notes + note;
   }
 
-  void _noteOn(MidiNoteOn message, List<MidiMessage> out) {
+  /// Applies [message] to the matrix and adds what it sends to [out];
+  /// [time] is null for a message that entered without one.
+  void _process(
+    MidiMessage message,
+    MidiTime? time,
+    List<MidiTimedMessage> out,
+  ) {
+    switch (message) {
+      case final MidiNoteOn noteOn when noteOn.isNoteOff:
+        _noteOff(noteOn, noteOn.channel, noteOn.note, time, out);
+      case final MidiNoteOn noteOn:
+        _noteOn(noteOn, time, out);
+      case final MidiNoteOff noteOff:
+        _noteOff(noteOff, noteOff.channel, noteOff.note, time, out);
+      case final MidiControlChange change when _endsNotes(change):
+        _releaseChannel(change.channel, time, out);
+        _add(change, time, out);
+      default:
+        _add(message, time, out);
+    }
+  }
+
+  void _noteOn(MidiNoteOn message, MidiTime? time, List<MidiTimedMessage> out) {
     final cell = _cell(message.channel, message.note);
     final count = _counts[cell];
     _write(cell, count, message.velocity);
     final muted = _muted[message.channel];
     if (count == 0) {
       _activeNotes.add(MidiKey(channel: message.channel, note: message.note));
-      if (!muted) out.add(message);
+      if (!muted) _sendOn(cell, message, time, out);
     } else if (!muted && _retrigger[message.channel]) {
-      out.add(MidiNoteOff(channel: message.channel, note: message.note));
-      out.add(message);
+      _add(
+        MidiNoteOff(channel: message.channel, note: message.note),
+        time,
+        out,
+      );
+      _sendOn(cell, message, time, out);
     }
+  }
+
+  /// Adds the Note On [message] of [cell] to [out] and remembers its
+  /// [time] when it is the latest one sent for the cell.
+  void _sendOn(
+    int cell,
+    MidiNoteOn message,
+    MidiTime? time,
+    List<MidiTimedMessage> out,
+  ) {
+    _add(message, time, out);
+    if (time == null) return;
+    final sent = _sentOnTimes[cell];
+    if (sent == null || time.isAfter(sent)) _sentOnTimes[cell] = time;
   }
 
   /// Writes [velocity] into slot [count] of [cell] and counts it, growing
@@ -303,31 +410,45 @@ final class MidiNoteMatrix {
     MidiMessage message,
     int channel,
     int note,
-    List<MidiMessage> out,
+    MidiTime? time,
+    List<MidiTimedMessage> out,
   ) {
     final cell = _cell(channel, note);
     final count = _counts[cell];
     if (count == 0) {
-      out.add(message);
+      _add(message, time, out);
       return;
     }
     _slots[cell][count - 1] = 0;
     _counts[cell] = count - 1;
     if (count == 1) {
       _removeActive(channel, note);
-      if (!_muted[channel]) out.add(message);
+      if (_muted[channel]) {
+        _forgetTimes(cell);
+      } else {
+        _end(cell, message, time, out, heldBack: _heldBackOffs[cell]);
+      }
+    } else if (time != null) {
+      final heldBack = _heldBackOffs[cell];
+      if (heldBack == null || !time.isBefore(heldBack.time)) {
+        _heldBackOffs[cell] = (message: message, time: time);
+      }
     }
   }
 
   /// Releases every held note of [channel] into [out].
-  void _releaseChannel(int channel, List<MidiMessage> out) {
+  void _releaseChannel(
+    int channel,
+    MidiTime? time,
+    List<MidiTimedMessage> out,
+  ) {
     for (final key in List.of(_activeNotes)) {
-      if (key.channel == channel) _release(_cell(channel, key.note), out);
+      if (key.channel == channel) _release(_cell(channel, key.note), time, out);
     }
   }
 
   /// Frees [cell] and adds a Note Off to [out] when the cell holds a note.
-  void _release(int cell, List<MidiMessage> out) {
+  void _release(int cell, MidiTime? time, List<MidiTimedMessage> out) {
     final count = _counts[cell];
     if (count == 0) return;
     _slots[cell].fillRange(0, count, 0);
@@ -335,7 +456,43 @@ final class MidiNoteMatrix {
     final channel = cell ~/ notes;
     final note = cell % notes;
     _removeActive(channel, note);
-    if (!_muted[channel]) out.add(MidiNoteOff(channel: channel, note: note));
+    if (_muted[channel]) {
+      _forgetTimes(cell);
+    } else {
+      _end(cell, MidiNoteOff(channel: channel, note: note), time, out);
+    }
+  }
+
+  /// Adds the Note Off [message] that ends the note of [cell] to [out].
+  ///
+  /// When [time] lies before a Note On already sent for the cell, a
+  /// second Note Off follows: [heldBack], when it does not lie before that
+  /// Note On, and else a Note Off at the time of that Note On. Forgets the
+  /// times of the cell.
+  void _end(
+    int cell,
+    MidiMessage message,
+    MidiTime? time,
+    List<MidiTimedMessage> out, {
+    MidiTimedMessage? heldBack,
+  }) {
+    _add(message, time, out);
+    final sentOn = _sentOnTimes[cell];
+    _forgetTimes(cell);
+    if (time == null || sentOn == null || !sentOn.isAfter(time)) return;
+    if (heldBack != null && !heldBack.time.isBefore(sentOn)) {
+      out.add(heldBack);
+    } else {
+      out.add((
+        message: MidiNoteOff(channel: cell ~/ notes, note: cell % notes),
+        time: sentOn,
+      ));
+    }
+  }
+
+  void _forgetTimes(int cell) {
+    _sentOnTimes.remove(cell);
+    _heldBackOffs.remove(cell);
   }
 
   void _removeActive(int channel, int note) => _activeNotes.removeWhere(
@@ -349,8 +506,22 @@ final class MidiNoteMatrix {
       change.controller == MidiControllers.allSoundOff ||
       change.controller >= MidiControllers.allNotesOff;
 
-  void _send(List<MidiMessage> out) {
+  /// Adds [message] to [out]; a message without [time] gets the epoch,
+  /// which [_send] drops again.
+  static void _add(
+    MidiMessage message,
+    MidiTime? time,
+    List<MidiTimedMessage> out,
+  ) => out.add((message: message, time: time ?? MidiTime.zero));
+
+  /// Hands [out] to [midiOutTimed] when [timed] is true, and else its
+  /// messages to [midiOut].
+  void _send(List<MidiTimedMessage> out, {required bool timed}) {
     if (out.isEmpty) return;
-    midiOut?.call(out);
+    if (timed) {
+      midiOutTimed?.call(out);
+    } else {
+      midiOut?.call([for (final entry in out) entry.message]);
+    }
   }
 }
