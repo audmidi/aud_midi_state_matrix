@@ -5,10 +5,9 @@
 ### Changed
 
 - Give MidiNoteMatrix the time of an event
-
-Add midiInTimed and midiOutTimed for messages with a time
-Leave no Note On that was sent ahead without a Note Off
-Take a time in release, releaseChannel, releaseAll and setMuted
+- Add midiInTimed and midiOutTimed for messages with a time
+- Leave no Note On that was sent ahead without a Note Off
+- Take a time in release, releaseChannel, releaseAll and setMuted
 
 ## 1.1.0 - 2026-12-05
 
